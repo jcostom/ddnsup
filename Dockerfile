@@ -1,20 +1,16 @@
-FROM python:3.15.2-slim-bookworm AS builder
-
-ARG TZ=America/New_York
-RUN apt update && DEBIAN_FRONTEND=noninteractive apt -yq install gcc make
-RUN pip install requests python-telegram-bot
-
 FROM python:3.15.2-slim-bookworm
 
-ARG TZ=America/New_York
-ARG PYVER=3.15
+COPY requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt && rm /tmp/requirements.txt
+
+COPY --chmod=755 ./ddnsup.py /app/ddnsup.py
 
 VOLUME "/config"
 
-COPY --from=builder /usr/local/lib/python$PYVER/site-packages/ /usr/local/lib/python$PYVER/site-packages/
+# Run unprivileged by default; override with --user / user: if needed.
+USER 1000:1000
 
-RUN mkdir /app
-COPY ./ddnsup.py /app
-RUN chmod 755 /app/ddnsup.py
+HEALTHCHECK --interval=60s --timeout=10s --start-period=60s --retries=3 \
+    CMD [ "python3", "/app/ddnsup.py", "--healthcheck" ]
 
 ENTRYPOINT [ "python3", "-u", "/app/ddnsup.py" ]
