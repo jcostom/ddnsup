@@ -86,6 +86,7 @@ def load_config() -> SimpleNamespace:
         interval=env_int('INTERVAL', default=300),
         provider=env('PROVIDER'),
         sitename=env('SITENAME', default='mysite'),
+        notify_on_start=env_flag('NOTIFY_ON_START'),
     )
 
     records = env('RECORDS')
@@ -204,9 +205,11 @@ def get_current_ip(http: requests.Session, url: str) -> str:
 #                  skips records that already point at the IP. Those
 #                  providers are updated at every startup, so DNS that drifted
 #                  away from the cache gets repaired.
-#   update(ip, records) -> (changed, failed)
-#                  Never raises: every record either changed, was already
-#                  correct, or appears in failed.
+#   update(ip, records) -> (changed, current, failed)
+#                  Never raises. changed and current hold display names
+#                  (FQDNs where known) of records that were updated or
+#                  already correct; failed holds the RECORDS entries that
+#                  must be retried.
 
 class Cloudflare:
     API = 'https://api.cloudflare.com/client/v4'
@@ -237,15 +240,15 @@ class Cloudflare:
             return record
         return f'{record}.{self.domain}'
 
-    def update(self, ip: str, records: list[str]) -> tuple[list, list]:
-        changed, failed = [], []
+    def update(self, ip: str, records: list[str]) -> tuple[list, list, list]:
+        changed, current, failed = [], [], []
         try:
             if self.domain is None:
                 self.domain = self._get(f'/zones/{self.zone_id}')['name']
         except (requests.RequestException, ProviderError,
                 ValueError, KeyError) as e:
             logger.error(f'Could not look up Cloudflare zone: {redact(str(e))}')
-            return [], list(records)
+            return [], [], list(records)
 
         for record in records:
             name = self.fqdn(record)
@@ -261,6 +264,7 @@ class Cloudflare:
                                         f'named {name}, found {len(found)}')
                 if found[0]['content'] == ip:
                     logger.info(f'{name} already points at {ip}, skipping.')
+                    current.append(name)
                     continue
                 url = f'{self.API}/zones/{self.zone_id}/dns_records/{found[0]["id"]}'
                 r = self.http.patch(url, headers=self.headers, json={
@@ -275,7 +279,7 @@ class Cloudflare:
                     ValueError, KeyError) as e:
                 logger.error(f'Failed to update {name}: {redact(str(e))}')
                 failed.append(record)
-        return changed, failed
+        return changed, current, failed
 
 
 class DnsMadeEasy:
@@ -310,15 +314,15 @@ class DnsMadeEasy:
     def fqdn(self, record: str) -> str:
         return f'{record}.{self.domain}' if record else self.domain
 
-    def update(self, ip: str, records: list[str]) -> tuple[list, list]:
-        changed, failed = [], []
+    def update(self, ip: str, records: list[str]) -> tuple[list, list, list]:
+        changed, current, failed = [], [], []
         try:
             if self.domain is None:
                 self.domain = self._get(f'/{self.zone_id}')['name']
         except (requests.RequestException, ProviderError,
                 ValueError, KeyError) as e:
             logger.error(f'Could not look up DNS Made Easy zone: {redact(str(e))}')
-            return [], list(records)
+            return [], [], list(records)
 
         for record in records:
             name = self.fqdn(record)
@@ -334,6 +338,7 @@ class DnsMadeEasy:
                                         f'named {name}, found {len(found)}')
                 if found[0]['value'] == ip:
                     logger.info(f'{name} already points at {ip}, skipping.')
+                    current.append(name)
                     continue
                 record_id = found[0]['id']
                 r = self.http.put(
@@ -349,7 +354,7 @@ class DnsMadeEasy:
                     ValueError, KeyError) as e:
                 logger.error(f'Failed to update {name}: {redact(str(e))}')
                 failed.append(record)
-        return changed, failed
+        return changed, current, failed
 
 
 class DnsOMatic:
@@ -365,8 +370,8 @@ class DnsOMatic:
         self.backupmx = cfg.dom_backupmx
         self.records = cfg.records
 
-    def update(self, ip: str, records: list[str]) -> tuple[list, list]:
-        changed, failed = [], []
+    def update(self, ip: str, records: list[str]) -> tuple[list, list, list]:
+        changed, current, failed = [], [], []
         for record in records:
             try:
                 r = self.http.get(self.URL, auth=self.auth, params={
@@ -380,11 +385,11 @@ class DnsOMatic:
                 status = text.split()[0] if text else ''
                 if not r.ok or status not in ('good', 'nochg'):
                     raise ProviderError(f'HTTP {r.status_code}: {text[:200]}')
-                changed.append(record)
+                (changed if status == 'good' else current).append(record)
             except (requests.RequestException, ProviderError) as e:
                 logger.error(f'Failed to update {record}: {redact(str(e))}')
                 failed.append(record)
-        return changed, failed
+        return changed, current, failed
 
 
 PROVIDERS = {'cf': Cloudflare, 'dme': DnsMadeEasy, 'dnsomatic': DnsOMatic}
@@ -478,12 +483,33 @@ def healthcheck() -> int:
 
 # --- Main loop ---
 
+def startup_message(cfg, ip: str, changed: list, current: list,
+                    failed: list, note: str = '') -> str:
+    parts = []
+    if changed:
+        parts.append(f'updated {", ".join(changed)}')
+    if current:
+        parts.append(f'{", ".join(current)} already current')
+    if failed:
+        parts.append(f'FAILED {", ".join(failed)} (will retry)')
+    if note:
+        parts.append(note)
+    return f'[{cfg.sitename}] ddnsup {VER} started. IP {ip}; {"; ".join(parts)}.'
+
+
 def run(cfg, http, provider) -> None:
     cached_ip = read_cache()
     target_ip = None       # the IP the records should point at
     pending: set[str] = set()  # records still to be updated to target_ip
     retry_delay = cfg.interval
     next_attempt = 0.0
+    # Report the result of the first check: always with NOTIFY_ON_START,
+    # and whenever there was no cache file (a fresh install, or the cache
+    # was removed on purpose to confirm a new version works).
+    startup_notice = cfg.notify_on_start or cached_ip is None
+    if startup_notice:
+        reason = 'NOTIFY_ON_START is set' if cfg.notify_on_start else 'no IP cache found'
+        logger.info(f'Will send a startup notification ({reason}).')
 
     while True:
         touch_heartbeat()
@@ -497,6 +523,11 @@ def run(cfg, http, provider) -> None:
             if target_ip is None and not provider.can_reconcile \
                     and ip == cached_ip:
                 logger.info(f'IP {ip} matches the cache, no action taken.')
+                if startup_notice:
+                    send_notifications(http, cfg, startup_message(
+                        cfg, ip, [], [], [],
+                        'matches the cache, no update sent'))
+                    startup_notice = False
             elif target_ip is None:
                 logger.info(f'Current IP is {ip}, checking records.')
                 pending = set(provider.records)
@@ -511,12 +542,18 @@ def run(cfg, http, provider) -> None:
 
         if pending and time.monotonic() >= next_attempt:
             try:
-                changed, failed = provider.update(
+                changed, current, failed = provider.update(
                     target_ip, [r for r in provider.records if r in pending])
             except Exception:  # a bug, not an API error; keep running
                 logger.exception('Unexpected error during update')
-                changed, failed = [], list(pending)
-            if changed:
+                changed, current, failed = [], [], list(pending)
+            if startup_notice:
+                # One message covering the first check, in place of the
+                # usual change notification.
+                send_notifications(http, cfg, startup_message(
+                    cfg, target_ip, changed, current, failed))
+                startup_notice = False
+            elif changed:
                 now = time.strftime('%B %d, %Y at %H:%M')
                 send_notifications(
                     http, cfg, f'[{cfg.sitename}] {", ".join(changed)} '

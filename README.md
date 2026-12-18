@@ -18,7 +18,7 @@ Version 1.5 is mostly a reliability and safety release:
 - The IP returned by `IPADDR_SRC` must be a valid IPv4 address before anything is pushed to DNS.
 - Every HTTP request has a timeout, and network errors no longer crash the container. The image has a `HEALTHCHECK`.
 - The legacy variable names (`TTL`, `PROXIED`, `WILDCARD`, `MX`, `BACKUPMX`, `MYTOKEN`) are now actually used when the new names are not set; previously they were silently ignored. Using any legacy name logs a deprecation warning.
-- You get one notification per IP change, not one per record. Telegram is sent through the Bot API directly (python-telegram-bot is no longer a dependency), and tokens are never written to the logs.
+- You get one notification per IP change, not one per record. After the first check on startup, a notification reports the version, the IP and the state of each record when there is no IP cache file (rename `/config/ip.cache.txt` and restart to confirm a new version works), or on every start if `NOTIFY_ON_START=1`. Telegram is sent through the Bot API directly (python-telegram-bot is no longer a dependency), and tokens are never written to the logs.
 - The image runs as UID/GID 1000 by default, matching the examples below. If your `/config` directory is owned by another user, pass `--user` / `user:` accordingly.
 
 That said, **please** consider updating your method of instantiation (be that CLI, compose, etc.) to the new variable naming convention. At some (yet to be determined) point in the future, I think it would make sense to remove the old variable names. I'm writing this on 27 Nov 2023, but have no immediate plans to execute on this, so you can do it at your leisure.
@@ -58,6 +58,7 @@ That said, **please** consider updating your method of instantiation (be that CL
 | INTERVAL | No | 300 | how often to check to see if IP changed |
 | RECORDS | Yes | (NONE) | records being updated |
 | PROVIDER | Yes | (NONE) | Which provider? (cf, dme, dnsomatic) |
+| NOTIFY_ON_START | No | 0 | 1 to send a notification after the first check on every start. One is always sent when there is no IP cache file. |
 
 ### Cloudflare-specific
 
