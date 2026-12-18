@@ -10,7 +10,7 @@ As of version 1.0, I've continued the variable name changes in the spirit of con
 
 Version 1.1 added Pushbullet support as well. If you use Pushbullet, you'll need to register with them, get your app(s) up and running, then setup an API key that you'll use with this. See below for details.
 
-Version 1.5 is mostly a reliability and safety release:
+Version 2.0 is a substantial refactor, focused on reliability and safety:
 
 - Only **A** records are looked up and updated (Cloudflare and DNS Made Easy). Earlier versions could pick another record with the same name, such as an SPF TXT record at the zone apex, and overwrite it.
 - Provider responses are now checked. A failed update is retried with backoff, and the IP cache is written only once every record has been updated.
