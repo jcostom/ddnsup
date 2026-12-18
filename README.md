@@ -49,7 +49,7 @@ That said, **please** consider updating your method of instantiation (be that CL
 
 ## Other variables to consider setting
 
-### Required Variables
+### Core Variables
 
 | **Var** | **Required?** | **Default** | **Description** |
 |---|---|---|---|

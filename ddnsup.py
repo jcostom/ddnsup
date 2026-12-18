@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import requests
 
-VER = '2.0.0'
+VER = '2.0.1'
 USER_AGENT = f'ddnsup.py/{VER}'
 IPCACHE = '/config/ip.cache.txt'
 HEARTBEAT = '/tmp/ddnsup.heartbeat'
